@@ -112,9 +112,19 @@ dt{color:var(--mute);font-size:13px}dd{margin:0;font-weight:500}
 <style>
 footer{max-width:1240px;margin:auto;padding:16px;border-top:1px solid var(--line);color:var(--mute);font-size:13px}
 footer p{margin:4px 0}
+#diag{color:var(--ink);font-weight:500;overflow-wrap:anywhere}
+.px{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.px input{flex:1 1 220px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px}
+.px button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 14px;cursor:pointer}
 </style>
 <footer>
-  <p>データ：airplanes.live（予備：adsb.lol）の公開ADS-B API。10秒ごとに更新し、その間は速度と針路から位置を推定して動かします。</p>
+  <p id="diag"></p>
+  <div class="px">
+    <label for="proxy">中継サーバーURL（任意）</label>
+    <input id="proxy" inputmode="url" placeholder="https://xxxx.workers.dev">
+    <button id="saveProxy">保存</button>
+  </div>
+  <p>データ：airplanes.live → adsb.lol → adsb.fi → OpenSky の順に接続を試し、使えたものを表示します。10秒ごとに更新し（OpenSkyは30秒）、その間は速度と針路から位置を推定して動かします。</p>
   <p>仰角は地球の丸みを補正した概算です。ADS-Bを発信しない機体や、受信局の少ない地域の機体は表示されません。</p>
 </footer>
 
@@ -141,18 +151,43 @@ function norm(a){
   return{id:hex,cs:String(a.flight||'').trim()||a.r||hex.toUpperCase(),reg:a.r||'',type:a.t||'',desc:a.desc||'',ft,ground,gs:Number(a.gs)||0,trk:Number(a.track??a.true_heading??0)||0,vr:Number(a.baro_rate??a.geom_rate??0)||0,lat:Number(a.lat),lon:Number(a.lon)};
 }
 
+function osNorm(s){
+  if(!Array.isArray(s)||s[5]==null||s[6]==null)return null;
+  const m=s[13]??s[7]??0,hex=String(s[0]||'');
+  return{id:hex,cs:String(s[1]||'').trim()||hex.toUpperCase(),reg:'',type:'',desc:s[2]||'',ft:m/0.3048,ground:!!s[8],gs:(Number(s[9])||0)/0.5144,trk:Number(s[10])||0,vr:(Number(s[11])||0)*196.85,lat:Number(s[6]),lon:Number(s[5])};
+}
+const v2=j=>(j.ac||j.aircraft||[]).map(norm).filter(Boolean);
+const SOURCES=[
+  {name:'airplanes.live',url:(la,lo,nm)=>`https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`,parse:v2},
+  {name:'adsb.lol',url:(la,lo,nm)=>`https://api.adsb.lol/v2/point/${la}/${lo}/${nm}`,parse:v2},
+  {name:'adsb.fi',url:(la,lo,nm)=>`https://opendata.adsb.fi/api/v2/lat/${la}/lon/${lo}/dist/${nm}`,parse:v2},
+  {name:'OpenSky',slow:true,parse:j=>(j.states||[]).map(osNorm).filter(Boolean),url:()=>{
+    const dy=rangeKm/111,dx=rangeKm/(111*Math.max(.2,Math.cos(rad(me.lat))));
+    return `https://opensky-network.org/api/states/all?lamin=${(me.lat-dy).toFixed(3)}&lamax=${(me.lat+dy).toFixed(3)}&lomin=${(me.lon-dx).toFixed(3)}&lomax=${(me.lon+dx).toFixed(3)}`;}}
+];
+let lastGood=null,diag=[],slow=false;
+function getProxy(){
+  const q=new URLSearchParams(location.search).get('proxy');
+  if(q)return q;
+  try{return localStorage.getItem('skyradar-proxy')||'';}catch(e){return '';}
+}
 async function live(){
   const nm=Math.min(250,Math.max(5,Math.ceil(rangeKm/1.852)));
   const la=me.lat.toFixed(4),lo=me.lon.toFixed(4);
-  const urls=[['airplanes.live',`https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`],['adsb.lol',`https://api.adsb.lol/v2/point/${la}/${lo}/${nm}`]];
-  for(const [name,u] of urls){
+  let list=[...SOURCES];
+  const px=getProxy().trim().replace(/\/+$/,'');
+  if(/^https:\/\//.test(px))list.unshift({name:'中継サーバー',url:(a,b,c)=>`${px}/?lat=${a}&lon=${b}&dist=${c}`,parse:v2});
+  if(lastGood)list.sort((a,b)=>(b.name===lastGood)-(a.name===lastGood));
+  diag=[];
+  for(const s of list){
     try{
       const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),6000);
-      const r=await fetch(u,{signal:ctl.signal,cache:'no-store'});clearTimeout(to);
-      if(!r.ok)continue;
+      const r=await fetch(s.url(la,lo,nm),{signal:ctl.signal,cache:'no-store'});clearTimeout(to);
+      if(!r.ok){diag.push(`${s.name}：HTTP ${r.status}`);continue;}
       const j=await r.json();
-      return{name,list:(j.ac||j.aircraft||[]).map(norm).filter(Boolean)};
-    }catch(e){}
+      lastGood=s.name;slow=!!s.slow;
+      return{name:s.name,list:s.parse(j)};
+    }catch(e){diag.push(`${s.name}：${e.name==='AbortError'?'応答なし（6秒）':'接続拒否（ブラウザからの読み込み不可）'}`);}
   }
   return null;
 }
@@ -174,11 +209,13 @@ async function refresh(){
   if(res){mode='live';src=res.name;planes=res.list;$('msg').textContent='';}
   else{
     if(mode!=='demo'||!planes.length){mode='demo';seedDemo();}
-    src='';
-    $('msg').textContent='ライブデータに接続できないため、架空の機体によるデモを表示しています（Claude内のプレビューは外部通信が遮断されます）。このHTMLを通常のブラウザで開くとライブに切り替わります。';
+    src='';slow=false;
+    $('msg').textContent='ライブデータに接続できないため、架空の機体によるデモを表示しています。接続結果は画面下の「接続診断」を見てください。';
   }
+  $('diag').textContent=diag.length?'接続診断：'+diag.join(' ／ '):(mode==='live'?`接続診断：${src} で取得中`:'');
   busy=false;render();
 }
+function loop(){refresh().finally(()=>setTimeout(loop,slow?30000:10000));}
 
 function tick(){
   const lim=rangeKm*1000*1.08;
@@ -276,10 +313,20 @@ $('gps').addEventListener('click',()=>{
   }catch(e){$('msg').textContent='現在地を取得できませんでした。';}
 });
 
+$('proxy').value=getProxy();
+$('saveProxy').addEventListener('click',()=>{
+  const v=$('proxy').value.trim();
+  if(v&&!/^https:\/\//.test(v)){$('diag').textContent='中継サーバーURLは https:// で始めてください。';return;}
+  try{v?localStorage.setItem('skyradar-proxy',v):localStorage.removeItem('skyradar-proxy');}catch(e){}
+  lastGood=null;$('diag').textContent=v?'中継サーバーを保存しました。再接続します…':'中継サーバーを解除しました。';refresh();
+});
+
 drawGrid();
-setPlace(PLACES[0]);
+me={...PLACES[0]};$('lat').value=me.lat.toFixed(4);$('lon').value=me.lon.toFixed(4);
+document.querySelector('#presets button')?.classList.add('on');
+render();
 setInterval(tick,1000);
-setInterval(refresh,10000);
+loop();
 }
 </script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
