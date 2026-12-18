@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>上空レーダー</title>
+<meta name="claude:search" content="A radar-style flight tracker that shows aircraft flying near a chosen location, drawn on a dark radar scope with range rings and a sweeping beam. Tap a plane to see its callsign, aircraft type, altitude, speed, distance, and the compass direction and elevation angle to look up at it. Uses public ADS-B data when reachable and falls back to a labeled demo. Similar to Flightradar24 or a plane-spotting radar app.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b0b0c);--ink:light-dark(#111111,#f2f2f2);--mute:light-dark(#5b5f66,#9aa0a8);--line:light-dark(#e3e3e3,#26282d);--card:light-dark(#f5f5f3,#151619);--sign:#ffd200;--signink:#111}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+h1,h2,.num{font-family:"Barlow Condensed","Noto Sans JP",sans-serif}
+button,select,input{font:inherit;font-size:16px;min-height:44px;border-radius:8px}
+button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--sign);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:var(--sign);color:var(--signink);padding:14px 16px}
+header .in{max-width:1240px;margin:auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
+h1{margin:0;font-size:40px;line-height:1.05;letter-spacing:.01em}
+.badge{background:var(--signink);color:var(--sign);font-weight:700;padding:4px 10px;border-radius:6px;font-size:14px}
+#where{margin:0;font-weight:500}
+</style>
+<header><div class="in">
+  <h1>上空レーダー</h1>
+  <span id="mode" class="badge">接続中…</span>
+  <p id="where"></p>
+</div></header>
+
+<style>
+.ctl{max-width:1240px;margin:auto;padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ctl button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 14px;cursor:pointer}
+.ctl button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.ctl button.gps{background:var(--sign);color:var(--signink);border-color:var(--sign);font-weight:700}
+.ctl select,.ctl input{border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px}
+.ctl input{width:7.5em}
+.ctl .grp{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+#msg{max-width:1240px;margin:0 auto;padding:0 16px;color:var(--mute);font-size:14px}
+</style>
+<div class="ctl">
+  <button class="gps" id="gps">◎ 現在地</button>
+  <div class="grp" id="presets"></div>
+  <div class="grp">
+    <input id="lat" inputmode="decimal" aria-label="緯度" placeholder="緯度">
+    <input id="lon" inputmode="decimal" aria-label="経度" placeholder="経度">
+    <button id="go">移動</button>
+  </div>
+  <label class="grp">半径
+    <select id="range"><option value="25">25 km</option><option value="50" selected>50 km</option><option value="100">100 km</option><option value="200">200 km</option></select>
+  </label>
+</div>
+<p id="msg"></p>
+
+<style>
+main{max-width:1240px;margin:auto;padding:8px 16px 24px;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr)}}
+.scope{background:#0e1013;border-radius:50%;aspect-ratio:1;width:100%;max-width:640px;margin:auto;box-shadow:0 0 0 6px #1d2025,0 0 0 7px #34383f}
+#scope{width:100%;height:100%;display:block;cursor:pointer;font-family:"Barlow Condensed",sans-serif}
+.sweep{transform-box:view-box;transform-origin:0 0;animation:spin 4s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.cap{color:var(--mute);font-size:13px;text-align:center;margin:10px 0 0}
+</style>
+<main>
+<section>
+  <div class="scope">
+    <svg id="scope" viewBox="-112 -112 224 224" role="img" aria-label="周辺の航空機を示すレーダー画面">
+      <defs><linearGradient id="sw" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffd200" stop-opacity="0"/><stop offset="1" stop-color="#ffd200" stop-opacity=".22"/></linearGradient></defs>
+      <g id="grid"></g>
+      <g class="sweep"><path d="M0 0 L0 -100 A100 100 0 0 0 -34.2 -94 Z" fill="url(#sw)"/><line x1="0" y1="0" x2="0" y2="-100" stroke="#ffd200" stroke-opacity=".55" stroke-width=".6"/></g>
+      <g id="layer"></g>
+      <circle r="2.2" fill="#ffd200"/>
+    </svg>
+  </div>
+  <p class="cap">北が上・中心があなたの位置。色は高度（橙＝低い／黄＝中間／青＝高い）。機体をタップすると詳細を表示</p>
+</section>
+
+<style>
+aside{display:grid;gap:16px}
+.card{background:var(--card);border-radius:12px;padding:16px}
+.card h2{margin:0;font-size:44px;line-height:1.05}
+.sub{color:var(--mute);margin:2px 0 12px}
+.look{background:var(--sign);color:var(--signink);border-radius:10px;padding:12px 14px;display:flex;gap:16px;flex-wrap:wrap;align-items:baseline}
+.look .num{font-size:34px;font-weight:700;line-height:1}
+.look small{display:block;font-size:13px}
+dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px;margin:14px 0 0}
+dt{color:var(--mute);font-size:13px}dd{margin:0;font-weight:500}
+.card a{color:inherit}
+.list{display:grid;gap:4px;max-height:520px;overflow-y:auto}
+.row{all:unset;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr);gap:8px;padding:10px 12px;border-radius:8px;cursor:pointer;min-height:44px;align-items:center}
+.row:hover,.row.on{background:var(--card)}
+.row:focus-visible{outline:3px solid var(--sign)}
+.row b{font-family:"Barlow Condensed",sans-serif;font-size:20px}
+.row span{font-size:14px;color:var(--mute)}
+.lh{display:flex;justify-content:space-between;align-items:baseline;margin:0 0 6px}
+.lh h3{margin:0;font-size:18px}
+</style>
+<aside>
+  <div class="card" id="detail"><p class="sub">機体データを読み込み中…</p></div>
+  <div>
+    <div class="lh"><h3>近い順</h3><span id="count" class="sub"></span></div>
+    <div class="list" id="list"></div>
+  </div>
+</aside>
+</main>
+
+<style>
+footer{max-width:1240px;margin:auto;padding:16px;border-top:1px solid var(--line);color:var(--mute);font-size:13px}
+footer p{margin:4px 0}
+</style>
+<footer>
+  <p>データ：airplanes.live（予備：adsb.lol）の公開ADS-B API。10秒ごとに更新し、その間は速度と針路から位置を推定して動かします。</p>
+  <p>仰角は地球の丸みを補正した概算です。ADS-Bを発信しない機体や、受信局の少ない地域の機体は表示されません。</p>
+</footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const R=6371000,rad=d=>d*Math.PI/180,deg=r=>r*180/Math.PI;
+const PLACES=[{k:'tpe',n:'台北',lat:25.0330,lon:121.5654},{k:'hgs',n:'東川町',lat:43.6996,lon:142.5100},{k:'tyo',n:'東京（羽田）',lat:35.5494,lon:139.7798}];
+const DIRS=['北','北北東','北東','東北東','東','東南東','南東','南南東','南','南南西','南西','西南西','西','西北西','北西','北北西'];
+let me={...PLACES[0]},rangeKm=50,planes=[],mode='init',src='',sel=null,busy=false;
+
+const dirName=b=>DIRS[Math.round(b/22.5)%16];
+function distBrg(a,b){const p1=rad(a.lat),p2=rad(b.lat),dp=p2-p1,dl=rad(b.lon-a.lon);const h=Math.sin(dp/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2;const d=2*R*Math.asin(Math.min(1,Math.sqrt(h)));const y=Math.sin(dl)*Math.cos(p2),x=Math.cos(p1)*Math.sin(p2)-Math.sin(p1)*Math.cos(p2)*Math.cos(dl);return{d,b:(deg(Math.atan2(y,x))+360)%360}}
+function move(p,m,brg){const dd=m/R,t=rad(brg),p1=rad(p.lat),l1=rad(p.lon);const p2=Math.asin(Math.sin(p1)*Math.cos(dd)+Math.cos(p1)*Math.sin(dd)*Math.cos(t));const l2=l1+Math.atan2(Math.sin(t)*Math.sin(dd)*Math.cos(p1),Math.cos(dd)-Math.sin(p1)*Math.sin(p2));return{lat:deg(p2),lon:((deg(l2)+540)%360)-180}}
+const altColor=m=>m<3000?'#ff7a45':m<9000?'#ffd200':'#5ec8ff';
+const fmt=n=>Math.round(n).toLocaleString('ja-JP');
+
+function norm(a){
+  if(a.lat==null||a.lon==null)return null;
+  const ground=a.alt_baro==='ground';
+  const ft=ground?0:(Number(a.alt_geom)||Number(a.alt_baro)||0);
+  const hex=String(a.hex||'');
+  return{id:hex,cs:String(a.flight||'').trim()||a.r||hex.toUpperCase(),reg:a.r||'',type:a.t||'',desc:a.desc||'',ft,ground,gs:Number(a.gs)||0,trk:Number(a.track??a.true_heading??0)||0,vr:Number(a.baro_rate??a.geom_rate??0)||0,lat:Number(a.lat),lon:Number(a.lon)};
+}
+
+async function live(){
+  const nm=Math.min(250,Math.max(5,Math.ceil(rangeKm/1.852)));
+  const la=me.lat.toFixed(4),lo=me.lon.toFixed(4);
+  const urls=[['airplanes.live',`https://api.airplanes.live/v2/point/${la}/${lo}/${nm}`],['adsb.lol',`https://api.adsb.lol/v2/point/${la}/${lo}/${nm}`]];
+  for(const [name,u] of urls){
+    try{
+      const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),6000);
+      const r=await fetch(u,{signal:ctl.signal,cache:'no-store'});clearTimeout(to);
+      if(!r.ok)continue;
+      const j=await r.json();
+      return{name,list:(j.ac||j.aircraft||[]).map(norm).filter(Boolean)};
+    }catch(e){}
+  }
+  return null;
+}
+
+const CS=['EVA178','CAL106','JAL802','ANA852','SJX801','TTW213','APJ6','CPA403','KAL692','JJP3','UAL872','SKY707','ADO21','TGW891'];
+const TY=['A321','A359','B789','B77W','A333','A320','B738','A21N','B38M','A339'];
+function spawn(i,edge){
+  const brg=Math.random()*360,d=(edge?0.97:0.12+Math.random()*0.82)*rangeKm*1000,pos=move(me,d,brg);
+  const ft=Math.round((1500+Math.random()*38000)/100)*100;
+  return{id:'demo'+i+'-'+Date.now(),cs:CS[i%CS.length],reg:'',type:TY[(i*7)%TY.length],desc:'',ft,ground:false,
+    gs:Math.round(170+ft/39000*300+Math.random()*40),trk:edge?(brg+180+Math.random()*60-30)%360:Math.random()*360,
+    vr:ft<16000?(Math.random()<.5?-1:1)*(800+Math.random()*1200):0,lat:pos.lat,lon:pos.lon,demo:true};
+}
+function seedDemo(){planes=Array.from({length:12},(_,i)=>spawn(i,false))}
+
+async function refresh(){
+  if(busy)return;busy=true;
+  const res=await live();
+  if(res){mode='live';src=res.name;planes=res.list;$('msg').textContent='';}
+  else{
+    if(mode!=='demo'||!planes.length){mode='demo';seedDemo();}
+    src='';
+    $('msg').textContent='ライブデータに接続できないため、架空の機体によるデモを表示しています（Claude内のプレビューは外部通信が遮断されます）。このHTMLを通常のブラウザで開くとライブに切り替わります。';
+  }
+  busy=false;render();
+}
+
+function tick(){
+  const lim=rangeKm*1000*1.08;
+  planes.forEach((p,i)=>{
+    if(p.ground||!p.gs)return;
+    Object.assign(p,move(p,p.gs*0.5144,p.trk));
+    p.ft=Math.max(0,p.ft+p.vr/60);
+    if(p.demo){
+      if(p.ft<1200||p.ft>41000)p.vr=-p.vr;
+      if(distBrg(me,p).d>lim)planes[i]=spawn(i,true);
+    }
+  });
+  render();
+}
+
+function drawGrid(){
+  const rings=[.25,.5,.75,1].map(f=>`<circle r="${100*f}" fill="none" stroke="#3a3f47" stroke-width="${f===1?.8:.4}"/><text x="${100*f*.707+1.5}" y="${-100*f*.707-1}" fill="#7d848e" font-size="5">${fmt(rangeKm*f)} km</text>`).join('');
+  const ax=`<line x1="-100" y1="0" x2="100" y2="0" stroke="#2b2f36" stroke-width=".4"/><line x1="0" y1="-100" x2="0" y2="100" stroke="#2b2f36" stroke-width=".4"/>`;
+  const card=[['北',0,-104],['東',104,1.8],['南',0,107.5],['西',-104,1.8]].map(([t,x,y])=>`<text x="${x}" y="${y}" fill="#ffd200" font-size="6" text-anchor="middle" font-family="Noto Sans JP,sans-serif">${t}</text>`).join('');
+  $('grid').innerHTML=ax+rings+card;
+}
+
+function enrich(){
+  return planes.map(p=>{
+    const {d,b}=distBrg(me,p),h=p.ft*0.3048;
+    return{...p,d,b,m:h,elev:deg(Math.atan2(h-d*d/(2*R),d))};
+  }).filter(p=>p.d<=rangeKm*1000*1.02).sort((a,b)=>a.d-b.d);
+}
+
+function render(){
+  const all=enrich(),k=100/(rangeKm*1000);
+  if(sel&&!all.some(p=>p.id===sel))sel=null;
+  const cur=all.find(p=>p.id===sel)||all.find(p=>!p.ground)||all[0];
+  $('layer').innerHTML=all.map(p=>{
+    const x=(p.d*Math.sin(rad(p.b))*k).toFixed(2),y=(-p.d*Math.cos(rad(p.b))*k).toFixed(2),c=p.ground?'#8a9099':altColor(p.m),on=cur&&p.id===cur.id;
+    return `<g data-id="${esc(p.id)}" transform="translate(${x} ${y})">
+      ${on?`<circle r="7" fill="none" stroke="#ffffff" stroke-width=".8"/>`:''}
+      <circle r="9" fill="transparent"/>
+      <path d="M0 -4.2 L1 -1.2 L4.4 0.8 L4.4 1.8 L1 0.9 L0.7 3 L1.8 4 L1.8 4.6 L0 4 L-1.8 4.6 L-1.8 4 L-0.7 3 L-1 0.9 L-4.4 1.8 L-4.4 0.8 L-1 -1.2 Z" fill="${c}" transform="rotate(${p.trk.toFixed(0)})"/>
+      <text x="6" y="-1" fill="${c}" font-size="5.2" font-weight="700">${esc(p.cs)}</text>
+      <text x="6" y="4.6" fill="#a7adb6" font-size="4.2">${p.ground?'地上':fmt(p.m)+' m'}</text>
+    </g>`;}).join('');
+
+  $('mode').textContent=mode==='live'?`LIVE · ${src}`:mode==='demo'?'DEMO（架空データ）':'接続中…';
+  $('where').textContent=`${me.n}（${me.lat.toFixed(3)}, ${me.lon.toFixed(3)}）半径${rangeKm} km`;
+  $('count').textContent=`${all.length}機`;
+
+  const d=$('detail');
+  if(!cur){d.innerHTML=`<p class="sub">この範囲に機体は見つかりません。半径を広げてください。</p>`;}
+  else{
+    const vr=cur.vr>300?'上昇中':cur.vr<-300?'降下中':'水平飛行';
+    const link=cur.demo?'':`<p style="margin:14px 0 0"><a href="https://globe.airplanes.live/?icao=${encodeURIComponent(cur.id)}" target="_blank" rel="noopener">航跡を airplanes.live で見る ↗</a></p>`;
+    d.innerHTML=`<h2>${esc(cur.cs)}</h2>
+      <p class="sub">${esc([cur.type,cur.desc,cur.reg].filter(Boolean).join(' · ')||'機種情報なし')}${cur.demo?' · デモ':''}</p>
+      <div class="look">
+        <div><small>見る方向</small><span class="num">${dirName(cur.b)} ${Math.round(cur.b)}°</span></div>
+        <div><small>見上げる角度</small><span class="num">${cur.ground?'—':Math.max(0,cur.elev).toFixed(0)+'°'}</span></div>
+      </div>
+      <dl>
+        <div><dt>距離</dt><dd>${(cur.d/1000).toFixed(1)} km</dd></div>
+        <div><dt>高度</dt><dd>${cur.ground?'地上':`${fmt(cur.m)} m（${fmt(cur.ft)} ft）`}</dd></div>
+        <div><dt>速度</dt><dd>${fmt(cur.gs*1.852)} km/h</dd></div>
+        <div><dt>状態</dt><dd>${cur.ground?'地上':vr}</dd></div>
+      </dl>${link}`;
+  }
+
+  $('list').innerHTML=all.map(p=>`<button class="row${cur&&p.id===cur.id?' on':''}" data-id="${esc(p.id)}">
+    <b>${esc(p.cs)}</b><span>${esc(p.type||'—')} · ${p.ground?'地上':fmt(p.m)+' m'}</span><span>${(p.d/1000).toFixed(1)} km ${dirName(p.b)}</span></button>`).join('');
+}
+
+function pick(e){const g=e.target.closest('[data-id]');if(g){sel=g.dataset.id;render();}}
+$('scope').addEventListener('click',pick);
+$('list').addEventListener('click',pick);
+
+function setPlace(p){me={...p};$('lat').value=p.lat.toFixed(4);$('lon').value=p.lon.toFixed(4);sel=null;
+  document.querySelectorAll('#presets button').forEach(b=>b.classList.toggle('on',b.dataset.k===p.k));
+  if(mode==='demo')seedDemo();render();refresh();}
+
+$('presets').innerHTML=PLACES.map(p=>`<button data-k="${p.k}">${esc(p.n)}</button>`).join('');
+$('presets').addEventListener('click',e=>{const b=e.target.closest('button');if(b)setPlace(PLACES.find(p=>p.k===b.dataset.k));});
+$('go').addEventListener('click',()=>{
+  const la=parseFloat($('lat').value),lo=parseFloat($('lon').value);
+  if(!(Math.abs(la)<=90&&Math.abs(lo)<=180)){$('msg').textContent='緯度（-90〜90）と経度（-180〜180）を数値で入力してください。';return;}
+  setPlace({k:'custom',n:'指定地点',lat:la,lon:lo});
+});
+$('range').addEventListener('change',e=>{rangeKm=Number(e.target.value);drawGrid();if(mode==='demo')seedDemo();render();refresh();});
+$('gps').addEventListener('click',()=>{
+  if(!navigator.geolocation){$('msg').textContent='このブラウザは位置情報に対応していません。';return;}
+  $('msg').textContent='現在地を取得中…';
+  try{
+    navigator.geolocation.getCurrentPosition(
+      pos=>setPlace({k:'gps',n:'現在地',lat:pos.coords.latitude,lon:pos.coords.longitude}),
+      ()=>{$('msg').textContent='現在地を取得できませんでした（Claude内のプレビューでは使えません）。地点ボタンか緯度・経度で指定してください。';},
+      {enableHighAccuracy:true,timeout:10000});
+  }catch(e){$('msg').textContent='現在地を取得できませんでした。';}
+});
+
+drawGrid();
+setPlace(PLACES[0]);
+setInterval(tick,1000);
+setInterval(refresh,10000);
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
